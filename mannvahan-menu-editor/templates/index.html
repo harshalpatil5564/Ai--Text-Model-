@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Menu Editor (Prototype)</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 20px; color: #111827; background: #fff; }
+  .wrap { max-width: 1200px; margin: 0 auto; }
+  h1 { margin: 0 0 12px; font-size: 24px; }
+  #status { padding: 10px 14px; background: #eff6ff; border-radius: 8px; margin-bottom: 16px; font-size: 14px; }
+  #status.error { background: #fee2e2; color: #991b1b; }
+  button { border: 0; border-radius: 8px; padding: 10px 16px; font-size: 14px; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .primary { background: #2563eb; color: #fff; }
+  .secondary { background: #e5e7eb; color: #111827; }
+  #step1 { display: flex; gap: 12px; align-items: center; margin-bottom: 20px; flex-wrap: wrap; }
+  #step2 { display: none; grid-template-columns: 1fr 1fr; gap: 24px; align-items: start; }
+  @media (max-width: 900px) { #step2 { grid-template-columns: 1fr; } }
+  .panel { border: 1px solid #e5e7eb; border-radius: 10px; padding: 16px; }
+  .panel h2 { margin: 0 0 12px; font-size: 18px; }
+  .name-input { width: 100%; font-size: 18px; font-weight: 600; padding: 8px; margin-bottom: 14px; }
+  .section { margin-bottom: 18px; }
+  .section-title { background: #f3f4f6; padding: 8px 10px; border-radius: 6px; font-weight: 600; width: 100%; border: 0; font-size: 15px; }
+  .item { display: flex; gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid #f3f4f6; }
+  .crop, .no-crop { width: 80px; height: 80px; border-radius: 6px; border: 1px solid #e5e7eb; object-fit: cover; flex: none; background: #f9fafb; }
+  .veg { width: 28px; height: 28px; border-radius: 50%; border: 3px solid #fff; box-shadow: 0 0 0 1px #9ca3af; padding: 0; flex: none; }
+  .veg.on { background: #16a34a; }
+  .veg.off { background: #dc2626; }
+  .item input { padding: 8px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 14px; min-width: 0; }
+  .item .name { flex: 1; }
+  .item .price { width: 90px; }
+  .del { background: #fee2e2; color: #991b1b; padding: 8px 10px; }
+  #preview { width: 100%; border: 1px solid #e5e7eb; border-radius: 6px; display: none; }
+  #preview-empty { color: #6b7280; font-size: 14px; }
+  .actions { margin-top: 14px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>🍽️ Menu Editor (Prototype)</h1>
+  <div id="status">Step 1: choose a photo of your menu.</div>
+
+  <div id="step1">
+    <input type="file" id="file" accept="image/jpeg,image/png">
+    <button class="primary" id="uploadBtn" onclick="upload()">Upload &amp; Extract</button>
+  </div>
+
+  <div id="step2">
+    <div class="panel">
+      <h2>Edit menu data</h2>
+      <div id="editor"></div>
+      <div class="actions">
+        <button class="primary" id="previewBtn" onclick="generatePreview()">Generate Preview</button>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>Live Preview</h2>
+      <div id="preview-empty">Click "Generate Preview" to see your menu.</div>
+      <img id="preview" alt="Menu preview">
+    </div>
+  </div>
+</div>
+
+<script>
+let jobId = null;
+let menu = null;
+
+function setStatus(msg, isError) {
+  const el = document.getElementById('status');
+  el.textContent = msg;
+  el.className = isError ? 'error' : '';
+}
+
+async function api(url, opts) {
+  const r = await fetch(url, opts);
+  if (!r.ok) {
+    let msg = await r.text();
+    try { msg = JSON.parse(msg).detail || msg; } catch (e) {}
+    throw new Error(msg);
+  }
+  return r.json();
+}
+
+async function upload() {
+  const file = document.getElementById('file').files[0];
+  if (!file) { setStatus('Please choose a .jpg or .png file first.', true); return; }
+  const btn = document.getElementById('uploadBtn');
+  btn.disabled = true;
+  try {
+    setStatus('Uploading photo...');
+    const fd = new FormData();
+    fd.append('file', file);
+    const up = await api('/api/upload', { method: 'POST', body: fd });
+    jobId = up.job_id;
+
+    setStatus('Reading your menu with AI (this takes 10-30 seconds)...');
+    const res = await api('/api/extract/' + jobId, { method: 'POST' });
+    menu = res.menu;
+
+    renderEditor();
+    document.getElementById('step2').style.display = 'grid';
+    setStatus('Step 2: fix any names or prices, then click "Generate Preview".');
+  } catch (e) {
+    setStatus('Error: ' + e.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function priceValue(item) {
+  return (item.price_variants && item.price_variants.length) ? item.price_variants.join('/') : (item.price || '');
+}
+
+function onPriceInput(item, value) {
+  value = value.trim();
+  const parts = value.split('/').map(p => p.trim());
+  if (parts.length > 1 && parts.every(p => /^\d+$/.test(p))) {
+    item.price_variants = parts;
+    item.price = parts[0];
+  } else {
+    delete item.price_variants;
+    item.price = value;
+  }
+}
+
+function renderEditor() {
+  const root = document.getElementById('editor');
+  root.innerHTML = '';
+
+  const nameInput = document.createElement('input');
+  nameInput.className = 'name-input';
+  nameInput.value = menu.restaurant_name || '';
+  nameInput.placeholder = 'Restaurant name';
+  nameInput.addEventListener('input', () => { menu.restaurant_name = nameInput.value; });
+  root.appendChild(nameInput);
+
+  menu.sections.forEach(section => {
+    const secDiv = document.createElement('div');
+    secDiv.className = 'section';
+
+    const title = document.createElement('input');
+    title.className = 'section-title';
+    title.value = section.title || '';
+    title.addEventListener('input', () => { section.title = title.value; });
+    secDiv.appendChild(title);
+
+    section.items.forEach((item, idx) => {
+      const row = document.createElement('div');
+      row.className = 'item';
+
+      const sc = item.source_crop;
+      if (sc) {
+        const img = document.createElement('img');
+        img.className = 'crop';
+        img.alt = 'Original menu crop';
+        img.src = `/api/crop/${jobId}?x=${sc.x}&y=${sc.y}&w=${sc.w}&h=${sc.h}`;
+        row.appendChild(img);
+      } else {
+        const ph = document.createElement('div');
+        ph.className = 'no-crop';
+        row.appendChild(ph);
+      }
+
+      const veg = document.createElement('button');
+      veg.type = 'button';
+      veg.title = 'Toggle veg / non-veg';
+      const paintVeg = () => { veg.className = 'veg ' + (item.veg ? 'on' : 'off'); };
+      paintVeg();
+      veg.addEventListener('click', () => { item.veg = !item.veg; paintVeg(); });
+      row.appendChild(veg);
+
+      const name = document.createElement('input');
+      name.className = 'name';
+      name.value = item.name || '';
+      name.addEventListener('input', () => { item.name = name.value; });
+      row.appendChild(name);
+
+      const price = document.createElement('input');
+      price.className = 'price';
+      price.value = priceValue(item);
+      price.addEventListener('input', () => onPriceInput(item, price.value));
+      row.appendChild(price);
+
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'del';
+      del.textContent = '✕';
+      del.title = 'Delete item';
+      del.addEventListener('click', () => { section.items.splice(idx, 1); renderEditor(); });
+      row.appendChild(del);
+
+      secDiv.appendChild(row);
+    });
+
+    root.appendChild(secDiv);
+  });
+}
+
+async function generatePreview() {
+  const btn = document.getElementById('previewBtn');
+  btn.disabled = true;
+  try {
+    setStatus('Generating preview...');
+    await api('/api/save/' + jobId, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ menu })
+    });
+    const res = await api('/api/render/' + jobId, { method: 'POST' });
+    const img = document.getElementById('preview');
+    img.src = res.render_url + '?t=' + Date.now();
+    img.style.display = 'block';
+    document.getElementById('preview-empty').style.display = 'none';
+    setStatus('Preview updated. Edit more and click "Generate Preview" again anytime.');
+  } catch (e) {
+    setStatus('Error: ' + e.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+</script>
+</body>
+</html>
